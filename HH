@@ -1,0 +1,76 @@
+import asyncio
+import logging
+import os
+from aiohttp import web
+from aiogram import Bot, Dispatcher, Router, F
+from aiogram.filters import Command
+from aiogram.client.default import DefaultBotProperties
+from aiogram.types import Message
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
+from sqlalchemy.orm import sessionmaker
+
+# 1. Loglarni sozlash (Serverda nima bo'layotganini ko'rish uchun)
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# 2. Muhit o'zgaruvchilarini yuklash
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+if not BOT_TOKEN:
+    raise ValueError("XATOLIK: Render sozlamalarida BOT_TOKEN topilmadi!")
+
+# 3. Ma'lumotlar bazasi (Neon) havolasini asinxron formatga keltirish
+if DATABASE_URL:
+    if DATABASE_URL.startswith("postgresql://"):
+        DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
+    if "?" in DATABASE_URL:
+        DATABASE_URL = DATABASE_URL.split("?")[0]
+
+# Asinxron dvigatelni yoqish (SSL xavfsizligi bilan)
+engine = create_async_engine(
+    DATABASE_URL, 
+    echo=False, 
+    connect_args={"ssl": True} if DATABASE_URL else {}
+)
+async_session = sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+
+# 4. Bot va Dispatcher obyektlarini yangi qoidalar bo'yicha yaratish
+bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
+router = Router()
+dp = Dispatcher()
+dp.include_router(router)
+
+# 5. Bot buyruqlarini ushlovchi qism (Handler)
+@router.message(Command("start"))
+async def cmd_start(message: Message):
+    await message.answer(f"🚀 <b>SkyPortX</b> muvaffaqiyatli ishga tushdi!\n\nSalom {message.from_user.full_name}, barcha tizimlar ideal holatda ishlamoqda.")
+
+# 6. Render Health Check portini band qilish (O'chib qolmasligi uchun veb-server)
+async def handle_health_check(request):
+    return web.Response(text="SkyPortX is live and running perfectly!", status=200)
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get('/', handle_health_check)
+    app.router.add_head('/', handle_health_check)
+    
+    # Render avtomatik beradigan PORT o'zgaruvchisini tinglaymiz
+    port = int(os.getenv("PORT", 8080))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    logger.info(f"Fonaviy veb-server {port}-portda muvaffaqiyatli ishga tushdi.")
+
+# 7. Dasturni yagona asinxron oqimda portlatish
+async def main():
+    # 1-qadam: Render tinchlanishi uchun fonaviy veb-serverni yoqamiz
+    await start_web_server()
+    
+    # 2-qadam: Telegram xabarlarini qabul qilishni boshlaymiz
+    logger.info("Bot tarmoqqa ulanmoqda...")
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
